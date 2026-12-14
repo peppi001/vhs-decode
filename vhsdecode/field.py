@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+
 import numpy as np
 import numba as nb
 
@@ -1017,6 +1020,23 @@ class FieldShared:
             self.field_number = 0
 
         super(FieldShared, self).process()
+
+        diagnostic = getattr(self, "_pal_hsync_diagnostic", None)
+        if diagnostic is not None:
+            try:
+                directory = Path(os.environ["VHS_BURST_HSYNC_DEBUG_DIR"])
+                directory.mkdir(parents=True, exist_ok=True)
+                diagnostic["final_grid"] = np.asarray(self.linelocs).copy()
+                diagnostic["final_lineoffset"] = self.lineoffset
+                diagnostic["outlinecount"] = self.outlinecount
+                np.savez_compressed(
+                    directory / f"field_{self.field_number:06d}_{int(self.readloc):012d}.npz",
+                    **diagnostic,
+                )
+            except Exception:
+                ldd.logger.exception("Failed to save PAL burst HSync diagnostics")
+            finally:
+                del self._pal_hsync_diagnostic
 
         # TODO: DO this in a cleaner manner.
         if self.rf.color_system == "405":
@@ -2232,11 +2252,39 @@ class FieldPALShared(FieldShared, ldd.FieldPAL):
                     lines = np.array([b.line_number for b in self.phase_sequence], dtype=np.int64)
                     i = np.array([b.I for b in self.phase_sequence], dtype=np.float64)
                     q = np.array([b.Q for b in self.phase_sequence], dtype=np.float64)
-                    refine_pal_burst_linelocs(
+                    debug_dir = os.environ.get("VHS_BURST_HSYNC_DEBUG_DIR")
+                    before = np.array(linelocs, copy=True) if debug_dir else None
+                    phases = np.degrees(np.arctan2(q, i))
+                    magnitudes = np.hypot(i, q)
+                    gain = refine_pal_burst_linelocs(
                         linelocs, self.outlinelen, sample_rate, carrier,
-                        lines, np.degrees(np.arctan2(q, i)), np.hypot(i, q),
-                        self.burst_detected_line,
+                        lines, phases, magnitudes, self.burst_detected_line,
                     )
+                    if debug_dir:
+                        # Keep this diagnostic capture out of the upstream PR.
+                        # The actual picture grid is saved after FieldPAL.process.
+                        self._pal_hsync_diagnostic = {
+                            "before": before,
+                            "after": np.array(linelocs, copy=True),
+                            "lines": lines,
+                            "i": i,
+                            "q": q,
+                            "phase": phases,
+                            "magnitude": magnitudes,
+                            "fitted_phase": np.array([b.phase_deg for b in self.phase_sequence]),
+                            "fitted_frequency": np.array([b.frequency for b in self.phase_sequence]),
+                            "rotation": np.array([b.phase_rotation for b in self.phase_sequence]),
+                            "linebad": np.array(self.linebad, copy=True),
+                            "gain": gain,
+                            "carrier_hz": carrier,
+                            "sample_rate": sample_rate,
+                            "input_rate": self.rf.freq_hz,
+                            "width": self.outlinelen,
+                            "lock_lineoffset": self.lineoffset,
+                            "readloc": self.readloc,
+                            "field_number": self.field_number,
+                            "is_first_field": bool(self.isFirstField),
+                        }
                 else:
                     FieldPALShared._sync_to_burst(
                         linelocs,
