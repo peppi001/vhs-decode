@@ -1,0 +1,64 @@
+name: PAL chroma and HSync Windows test build
+
+on:
+  push:
+    branches:
+      - test/pal-chroma-hsync-windows
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-decode:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: windows-2022
+            python_arch: x64
+            smoke_timeout_minutes: 10
+            smoke_length_frames: 60
+    name: Build decode (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    env:
+        SETUPTOOLS_RUST_CARGO_PROFILE: release
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          architecture: ${{ matrix.python_arch }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Python module
+        run: |
+          python -m pip install --upgrade pip "setuptools<82" wheel
+          pip install pyinstaller pyinstaller-versionfile
+          pip install -e ".[hifi_gui_qt6]"
+
+      - name: Run PAL chroma regression tests
+        run: |
+          python -m pip install pytest
+          python -m pytest -q tests/unit/test_pal_output_burst_gain.py tests/unit/test_pal_picture_coherence.py tests/unit/test_chroma_burst_lines.py tests/unit/test_pal_burst_hsync.py
+
+      - name: Build Windows binary
+        run: |
+          python .\scripts\ci\build-windows-decode-bin.py
+
+      - name: Smoke test binary startup
+        shell: pwsh
+        run: |
+          python -c "import subprocess,sys; subprocess.run([r'.\\dist\\decode.exe','ld','--version'], timeout=120, check=True)"
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: decode_windows_x86_64_pal_chroma_hsync
+          path: dist/decode.exe
+          if-no-files-found: error
